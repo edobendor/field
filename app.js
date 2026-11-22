@@ -12,7 +12,9 @@ const pad = n => String(n).padStart(2, '0');
 const dstr = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const tnow = () => { const d = new Date(); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
 // sort key for punches: within the same minute, a clock-in comes before a clock-out
-const pkey = p => p.date + p.time + (p.type === 'out' ? '1' : '0');
+// Order of clock records: by date and minute. Records of the same minute keep the order in which they were made
+// (the sort is stable), so in, out, in within one minute reads as in, out, in and not as in, in, out.
+const pkey = p => p.date + p.time;
 const mins = hm => +hm.slice(0, 2) * 60 + +hm.slice(3, 5);
 const dshow = s => s.split('-').reverse().join('.');
 const h2 = n => n == null ? '' : (Math.round(n * 100) / 100).toFixed(2);
@@ -245,7 +247,7 @@ const reportRows = (data, from, to, userId) => data.reports
   .filter(r => r.date >= from && r.date <= to && (!userId || r.userId === userId || r.crew.includes(userId)))
   .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start));
 const mineData = () => ({ users: S.users.some(u => u.id === S.user.id) ? S.users : [S.user, ...S.users], punches: S.punches, reports: S.reports });
-const lastPunch = () => S.punches.filter(p => p.userId === S.user.id).sort((a, b) => pkey(b).localeCompare(pkey(a)))[0] || null;
+const lastPunch = () => S.punches.filter(p => p.userId === S.user.id).sort((a, b) => pkey(a).localeCompare(pkey(b))).pop() || null;
 
 // ---------- CSV ----------
 function downloadCsv(name, header, rows) {
