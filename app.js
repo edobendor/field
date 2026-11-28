@@ -89,15 +89,21 @@ async function shrink(file) {
 // Every request gives up after a while. Without this, a request caught by a loss of reception never ends,
 // and nothing queued behind it is ever sent (found 20.11.2026: a phone held three days of reports).
 async function api(action, payload = {}, ms = 45000) {
-  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), ms);
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), ms), t0 = Date.now();
   try {
     const r = await fetch(API_URL, { method: 'POST', body: JSON.stringify({ action, token: S.token, ...payload }), signal: ctl.signal });
     if (!r.ok) throw new Error('http ' + r.status);
     const j = await r.json();
     if (!j.ok && j.error === 'auth' && S.token) { signOutLocal(); render(); }
     return j;
+  } catch (e) {
+    // the reason is shown beside "no connection" on the manager screens, so a fault can be told apart (27.11.2026)
+    e.why = (e.name === 'AbortError' ? 'timeout' : String(e.message || e.name).slice(0, 40)) + ' ' + Math.round((Date.now() - t0) / 1000) + 's' + (navigator.onLine ? '' : ' offline');
+    throw e;
   } finally { clearTimeout(timer); }
 }
+let aWhy = '', dWhy = '';
+const whyHtml = w => w ? `<br><small dir="ltr">[${esc(w)}]</small>` : '';
 function signOutLocal() { S = { ...EMPTY, outbox: S.outbox }; A = null; view = 'home'; persist(); }
 
 // Server records plus anything still waiting in the outbox.
@@ -429,8 +435,8 @@ function vMine() {
 
 async function loadAdmin() {
   aBusy = true; render();
-  try { const j = await api('admin', { from: filt.from, to: filt.to }); if (j.ok) { A = labelUsers(j); aErr = false; } else aErr = true; }
-  catch (e) { aErr = true; }
+  try { const j = await api('admin', { from: filt.from, to: filt.to }); if (j.ok) { A = labelUsers(j); aErr = false; } else { aErr = true; aWhy = 'server: ' + (j.error || '?'); } }
+  catch (e) { aErr = true; aWhy = e.why || ''; }
   aBusy = false; render();
 }
 function vAdmin() {
@@ -441,7 +447,7 @@ function vAdmin() {
   const head = `<div class="tabs">${tabs.map(([k, l]) => `<button data-act="tab" data-tab="${k}" class="${adminTab === k ? 'sel' : ''}">${esc(t(l))}${k === 'users' && waiting ? ` (${waiting})` : ''}</button>`).join('')}</div>`;
   if (adminTab === 'dash') return head + vDash(waiting);
   if (aBusy) return head + `<div class="card muted">${esc(t('loading'))}</div>`;
-  if (!A || aErr) return head + `<div class="card"><p class="muted">${esc(aErr ? t('offline') : t('loading'))}</p><button class="btn small" data-act="reload">${esc(t('retry'))}</button></div>`;
+  if (!A || aErr) return head + `<div class="card"><p class="muted">${esc(aErr ? t('offline') : t('loading'))}${aErr ? whyHtml(aWhy) : ''}</p><button class="btn small" data-act="reload">${esc(t('retry'))}</button></div>`;
   const filters = `<div class="filters">
     <div><label for="fFrom">${esc(t('from'))}</label><input id="fFrom" type="date" value="${filt.from}"></div>
     <div><label for="fTo">${esc(t('to'))}</label><input id="fTo" type="date" value="${filt.to}"></div>
@@ -493,8 +499,8 @@ const openAdmin = () => adminTab === 'dash' ? loadDash(!!D) : loadAdmin();
 async function loadDash(quiet) {
   const day = dDay;
   if (!quiet) { dBusy = true; render(); }
-  try { const j = await api('admin', { from: addDays(day, -6), to: day }); if (j.ok) { if (day === dDay) { D = labelUsers(j); dAt = tnow(); } dErr = false; } else dErr = true; }
-  catch (e) { dErr = true; }
+  try { const j = await api('admin', { from: addDays(day, -6), to: day }); if (j.ok) { if (day === dDay) { D = labelUsers(j); dAt = tnow(); } dErr = false; } else { dErr = true; dWhy = 'server: ' + (j.error || '?'); } }
+  catch (e) { dErr = true; dWhy = e.why || ''; }
   dBusy = false;
   if (view === 'admin' && adminTab === 'dash') render();
 }
@@ -527,7 +533,7 @@ function vDash(waiting) {
     <button data-act="dStep" data-n="1" aria-label="next"${dDay >= today ? ' disabled' : ''}>${rtl ? '◀' : '▶'}</button>
     <button data-act="dToday"${dDay === today ? ' class="sel"' : ''}>${esc(t('today'))}</button></div>`;
   if (dBusy) return nav + `<div class="card muted">${esc(t('loading'))}</div>`;
-  if (!D) return nav + `<div class="card"><p class="muted">${esc(dErr ? t('offline') : t('loading'))}</p><button class="btn small" data-act="dReload">${esc(t('retry'))}</button></div>`;
+  if (!D) return nav + `<div class="card"><p class="muted">${esc(dErr ? t('offline') : t('loading'))}${dErr ? whyHtml(dWhy) : ''}</p><button class="btn small" data-act="dReload">${esc(t('retry'))}</button></div>`;
   const st = dayStats(dDay), onN = st.people.filter(p => p.on).length, missN = st.people.filter(p => p.missing).length;
   const noRep = st.people.filter(p => !p.on && !p.hasReport).length;
   const activeN = st.people.length + st.absent.length;
@@ -561,7 +567,7 @@ function vDash(waiting) {
   }
   const work = st.reps.length ? `<div class="card"><h2>${esc(t('dActs'))}</h2><ul class="list">${[...acts].map(([k, a]) => `<li>
       <span><b>${esc(t('act_' + k))}</b><br><span class="muted">${a.n} ${esc(t('workers'))}${[...a.q].map(([u, q]) => ` · ${q} ${esc(t('unit_' + u))}`).join('')}</span></span><b class="hrs">${h2(a.wh)}</b></li>`).join('')}</ul></div>` : '';
-  const foot = `<div class="dfoot"><span class="muted">${esc(t('dUpdated'))} ${dAt}${st.live ? ' · ' + esc(t('dAuto')) : ''}${dErr ? ' · ' + esc(t('offline')) : ''}</span>
+  const foot = `<div class="dfoot"><span class="muted">${esc(t('dUpdated'))} ${dAt}${st.live ? ' · ' + esc(t('dAuto')) : ''}${dErr ? ' · ' + esc(t('offline')) + (dWhy ? ' [' + esc(dWhy) + ']' : '') : ''}</span>
     <span><button class="btn small sec" data-act="dReload">⟳ ${esc(t('refresh'))}</button> <button class="btn small" data-act="dCsv">⬇ ${esc(t('dExport'))}</button></span></div>`;
   return nav + kpis + (alerts ? `<p>${alerts}</p>` : '') + list + work + chart + foot;
 }
