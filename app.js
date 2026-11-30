@@ -259,7 +259,7 @@ const lastPunch = () => S.punches.filter(p => p.userId === S.user.id).sort((a, b
 // Bookkeeping asked for one file with every worker, a filter arrow on the worker column and a break column they can change.
 // The break (Ido, 30.11.2026): one hour for each working day of a foreign worker, less any time already spent clocked out in the middle of the day.
 const BREAK_MIN = 60;
-const defBreak = () => lang === 'th' ? BREAK_MIN : 30;   // the break the work report form suggests
+const defBreak = () => 30;   // the break the work report form suggests; the one-hour break is a bookkeeping value only and workers never see it
 const isForeign = u => !!u && /[A-Za-z]/.test((u.idnum || '') + (u.name || ''));   // passport number or a name in Latin letters
 function payRows(data, from, to, userId) {
   const rows = attendanceRows(data, from, to, userId).filter(r => r.source === 'self');
