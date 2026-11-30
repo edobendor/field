@@ -59,7 +59,7 @@ const I18N = {
     from: 'מתאריך', to: 'עד תאריך', worker: 'עובד', all: 'הכל', exportCsv: 'ייצוא לאקסל', refresh: 'רענן',
     locIn: 'מיקום כניסה', locOut: 'מיקום יציאה', location: 'מיקום', source: 'מקור', srcSelf: 'עצמי', srcLeader: 'ראש צוות',
     reporter: 'מדווח', workerHours: 'שעות עבודה סה"כ', files: 'קבצים', lat: 'קו רוחב', lng: 'קו אורך',
-    days: 'ימים', hoursSelf: 'שעות (דיווח עצמי)', hoursLeader: 'שעות (ראש צוות)',
+    days: 'ימים', hoursSelf: 'שעות (דיווח עצמי)', breakH: 'הפסקה (שעות)', netHours: 'שעות נטו', weekday: 'יום', xlTotal: 'סה״כ לפי הסינון', total: 'סה״כ', hoursLeader: 'שעות (ראש צוות)',
     name: 'שם', role: 'תפקיד', active: 'פעיל', add: 'הוסף', save: 'שמור', saved: 'נשמר',
     dupNum: 'מספר עובד מופיע פעמיים', needAdmin: 'חייב להישאר מנהל פעיל אחד לפחות',
     noRows: 'אין נתונים בטווח שנבחר', loading: 'טוען...', retry: 'נסה שוב'
@@ -111,7 +111,7 @@ const I18N = {
     act_plant: 'غرس', act_weed: 'تعشيب', act_train: 'تربيط وتدلية', act_pack: 'تعبئة', act_other: 'آخر',
     unit_trees: 'أشجار', unit_cartons: 'كراتين', unit_bins: 'صناديق كبيرة', unit_rows: 'صفوف', unit_dunam: 'دونم', unit_none: 'بدون',
     role_worker: 'عامل', role_leader: 'رئيس طاقم', role_admin: 'مدير',
-    hoursSelf: 'ساعات (تقرير شخصي)', hoursLeader: 'ساعات (رئيس الطاقم)'
+    hoursSelf: 'ساعات (تقرير شخصي)', breakH: 'استراحة (ساعات)', netHours: 'ساعات صافية', weekday: 'اليوم', xlTotal: 'المجموع حسب التصفية', total: 'المجموع', hoursLeader: 'ساعات (رئيس الطاقم)'
   },
   th: {
     appTitle: 'Ben Dor - รายงานภาคสนาม', logout: 'ออกจากระบบ',

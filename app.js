@@ -255,13 +255,107 @@ const reportRows = (data, from, to, userId) => data.reports
 const mineData = () => ({ users: S.users.some(u => u.id === S.user.id) ? S.users : [S.user, ...S.users], punches: S.punches, reports: S.reports });
 const lastPunch = () => S.punches.filter(p => p.userId === S.user.id).sort((a, b) => pkey(a).localeCompare(pkey(b))).pop() || null;
 
+// ---------- break and Excel export ----------
+// Bookkeeping asked for one file with every worker, a filter arrow on the worker column and a break column they can change.
+// The break (Ido, 30.11.2026): one hour for each working day of a foreign worker, less any time already spent clocked out in the middle of the day.
+const BREAK_MIN = 60;
+const defBreak = () => lang === 'th' ? BREAK_MIN : 30;   // the break the work report form suggests
+const isForeign = u => !!u && /[A-Za-z]/.test((u.idnum || '') + (u.name || ''));   // passport number or a name in Latin letters
+function payRows(data, from, to, userId) {
+  const rows = attendanceRows(data, from, to, userId).filter(r => r.source === 'self');
+  const days = new Map();
+  for (const r of rows) { const k = r.userId + '|' + r.date; if (!days.has(k)) days.set(k, []); days.get(k).push(r); }
+  for (const list of days.values()) {
+    const u = data.users.find(x => x.id === list[0].userId), full = list.filter(r => r.hours != null);
+    let away = 0;
+    for (let i = 1; i < full.length; i++) away += Math.max(0, mins(full[i].tin) - mins(full[i - 1].tout));
+    list.forEach(r => { r.brk = 0; r.day = 0; r.num = u ? u.num : ''; });
+    list[0].day = 1;
+    if (full.length && isForeign(u)) { const long = full.reduce((a, r) => r.hours > a.hours ? r : a); long.brk = Math.min(long.hours, Math.max(0, BREAK_MIN - away) / 60); }
+  }
+  rows.forEach(r => { r.net = r.hours == null ? null : r.hours - r.brk; });
+  return rows.sort((a, b) => (parseInt(a.num, 10) || 0) - (parseInt(b.num, 10) || 0) || a.name.localeCompare(b.name) || a.date.localeCompare(b.date) || a.tin.localeCompare(b.tin));
+}
+const crcTable = (() => { const tb = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; tb[n] = c >>> 0; } return tb; })();
+const crc32 = b => { let c = ~0; for (let i = 0; i < b.length; i++) c = crcTable[(c ^ b[i]) & 255] ^ (c >>> 8); return ~c >>> 0; };
+function zipBlob(files, type) {   // an .xlsx file is a zip of small text files; they are stored without compression
+  const enc = new TextEncoder(), parts = [], cen = []; let off = 0;
+  for (const [name, text] of files) {
+    const n = enc.encode(name), d = enc.encode(text), crc = crc32(d);
+    const h = new DataView(new ArrayBuffer(30));
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(12, 0x21, true);
+    h.setUint32(14, crc, true); h.setUint32(18, d.length, true); h.setUint32(22, d.length, true); h.setUint16(26, n.length, true);
+    const c = new DataView(new ArrayBuffer(46));
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(14, 0x21, true);
+    c.setUint32(16, crc, true); c.setUint32(20, d.length, true); c.setUint32(24, d.length, true); c.setUint16(28, n.length, true); c.setUint32(42, off, true);
+    parts.push(h.buffer, n, d); cen.push(c.buffer, n); off += 30 + n.length + d.length;
+  }
+  const size = cen.reduce((a, x) => a + x.byteLength, 0), e = new DataView(new ArrayBuffer(22));
+  e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true); e.setUint32(12, size, true); e.setUint32(16, off, true);
+  return new Blob([...parts, ...cen, e.buffer], { type });
+}
+const xesc = s => String(s).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '').replace(/[<>&"]/g, ch => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[ch]));
+const XS = { head: 1, date: 2, time: 3, num: 4, sum: 5, bold: 6 };   // cell styles, in the order of cellXfs below
+// rows: arrays of cells. A cell is a text, a number, or {v, f, s}: value, formula, style.
+function sheetXml(rows, o) {
+  const body = rows.map((row, ri) => `<row r="${ri + 1}">${row.map((cell, ci) => {
+    if (cell == null || cell === '') return '';
+    const c = typeof cell === 'object' ? cell : { v: cell }, at = ` r="${String.fromCharCode(65 + ci)}${ri + 1}"${c.s ? ` s="${c.s}"` : ''}`;
+    if (c.f) return `<c${at}><f>${xesc(c.f)}</f>${c.v != null ? `<v>${c.v}</v>` : ''}</c>`;
+    if (c.v == null || c.v === '') return c.s ? `<c${at}/>` : '';
+    return typeof c.v === 'number' ? `<c${at}><v>${c.v}</v></c>` : `<c${at} t="inlineStr"><is><t xml:space="preserve">${xesc(c.v)}</t></is></c>`;
+  }).join('')}</row>`).join('');
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"${o.rtl ? ' rightToLeft="1"' : ''}><pane ySplit="${o.head}" topLeftCell="A${o.head + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
+    + `<cols>${o.widths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols><sheetData>${body}</sheetData><autoFilter ref="${o.filter}"/></worksheet>`;
+}
+function xlsxBlob(sheets) {
+  const ns = 'http://schemas.openxmlformats.org/', xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  const xf = (fmt, font, fill) => `<xf numFmtId="${fmt}" fontId="${font}" fillId="${fill}" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"/>`;
+  const abs = ref => ref.replace(/([A-Z]+)(\d+)/g, (m, c, r) => '$' + c + '$' + r);
+  return zipBlob([
+    ['[Content_Types].xml', `${xml}<Types xmlns="${ns}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((s, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`],
+    ['_rels/.rels', `${xml}<Relationships xmlns="${ns}package/2006/relationships"><Relationship Id="rId1" Type="${ns}officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ['xl/workbook.xml', `${xml}<workbook xmlns="${ns}spreadsheetml/2006/main" xmlns:r="${ns}officeDocument/2006/relationships"><bookViews><workbookView/></bookViews><sheets>${sheets.map((s, i) => `<sheet name="${xesc(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets><definedNames>${sheets.map((s, i) => `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${xesc(s.name)}'!${abs(s.filter)}</definedName>`).join('')}</definedNames><calcPr fullCalcOnLoad="1"/></workbook>`],
+    ['xl/_rels/workbook.xml.rels', `${xml}<Relationships xmlns="${ns}package/2006/relationships">${sheets.map((s, i) => `<Relationship Id="rId${i + 1}" Type="${ns}officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${sheets.length + 1}" Type="${ns}officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`],
+    ['xl/styles.xml', `${xml}<styleSheet xmlns="${ns}spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/><numFmt numFmtId="165" formatCode="hh:mm"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="11"/><name val="Arial"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDDEBDA"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="7">${xf(0, 0, 0)}${xf(0, 1, 2)}${xf(164, 0, 0)}${xf(165, 0, 0)}${xf(2, 0, 0)}${xf(2, 1, 0)}${xf(0, 1, 0)}</cellXfs></styleSheet>`],
+    ...sheets.map((s, i) => [`xl/worksheets/sheet${i + 1}.xml`, sheetXml(s.rows, s)])
+  ], 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+}
+function attendanceBook() {
+  const rows = payRows(A, filt.from, filt.to, filt.user);
+  if (!rows.length) return null;
+  const rtl = lang !== 'th', r2 = n => Math.round(n * 100) / 100, last = rows.length + 2, hd = k => ({ v: t(k), s: XS.head });
+  const day = d => new Date(d + 'T12:00:00').toLocaleDateString(lang === 'th' ? 'th-TH' : lang === 'ar' ? 'ar' : 'he-IL', { weekday: 'short' });
+  const serial = d => Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)) / 86400000 + 25569;
+  const time = hm => hm ? { v: mins(hm) / 1440, s: XS.time } : '';
+  const tot = c => ({ f: `SUBTOTAL(109,${c}3:${c}${last})`, v: r2(rows.reduce((a, r) => a + (r[{ G: 'hours', H: 'brk', I: 'net', J: 'day' }[c]] || 0), 0)), s: XS.sum });
+  // Row 1 adds up only the lines the filter shows: choose a worker in column D and it becomes that worker's total.
+  const s1 = [['', '', '', { v: t('xlTotal'), s: XS.bold }, '', '', tot('G'), tot('H'), tot('I'), tot('J')],
+    ['date', 'weekday', 'workerNum', 'worker', 'in', 'out', 'hours', 'breakH', 'netHours', 'days', 'locIn', 'locOut'].map(hd),
+    ...rows.map((r, i) => [{ v: serial(r.date), s: XS.date }, day(r.date), parseInt(r.num, 10) || String(r.num || ''), r.name, time(r.tin), r.tout ? time(r.tout) : t('missingOut'),
+      r.hours == null ? '' : { v: r2(r.hours), s: XS.num }, r.hours == null ? '' : { v: r2(r.brk), s: XS.num },
+      r.hours == null ? '' : { f: `MAX(0,G${i + 3}-H${i + 3})`, v: r2(r.net), s: XS.num }, r.day, locText(r.lin), locText(r.lout)])];
+  const people = new Map();
+  for (const r of rows) {
+    if (!people.has(r.userId)) people.set(r.userId, { num: r.num, name: r.name, day: 0, hours: 0, brk: 0, net: 0 });
+    const p = people.get(r.userId); p.day += r.day; p.hours += r.hours || 0; p.brk += r.brk; p.net += r.net || 0;
+  }
+  const q = `'${t('tabAtt').replace(/'/g, "''")}'!`, list = [...people.values()], end = list.length + 1;
+  const sumif = (c, i, v) => ({ f: `SUMIFS(${q}$${c}$3:$${c}$${last},${q}$D$3:$D$${last},B${i + 2})`, v: r2(v), s: XS.num });
+  const s2 = [['workerNum', 'worker', 'days', 'hours', 'breakH', 'netHours'].map(hd),
+    ...list.map((p, i) => [parseInt(p.num, 10) || String(p.num || ''), p.name, { ...sumif('J', i, p.day), s: 0 }, sumif('G', i, p.hours), sumif('H', i, p.brk), sumif('I', i, p.net)]),
+    ['', { v: t('total'), s: XS.bold }, ...['C', 'D', 'E', 'F'].map((c, k) => ({ f: `SUBTOTAL(109,${c}2:${c}${end})`, v: r2(list.reduce((a, p) => a + p[['day', 'hours', 'brk', 'net'][k]], 0)), s: k ? XS.sum : XS.bold }))]];
+  return xlsxBlob([
+    { name: t('tabAtt'), rows: s1, rtl, head: 2, filter: `A2:L${last}`, widths: [12, 8, 9, 30, 8, 11, 9, 13, 10, 7, 22, 22] },
+    { name: t('tabSum'), rows: s2, rtl, head: 1, filter: `A1:F${end}`, widths: [9, 30, 8, 10, 13, 10] }]);
+}
+
 // ---------- CSV ----------
+const saveBlob = (name, blob) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); };
 function downloadCsv(name, header, rows) {
   const cell = v => { const s = String(v ?? ''); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
   const csv = '﻿' + [header, ...rows].map(r => r.map(cell).join(',')).join('\r\n');
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-  a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  saveBlob(name, new Blob([csv], { type: 'text/csv;charset=utf-8' }));
 }
 
 // ---------- rendering ----------
@@ -366,10 +460,10 @@ function vReport() {
   const single = S.user.role === 'worker';
   const prev = todayReport(), ps = myTodayPunches();
   const firstIn = ps.find(p => p.type === 'in'), lastOut = ps.filter(p => p.type === 'out').pop();
-  const v = prev || { activity: ACTIVITIES[0][0], crew: isMgr() ? [] : [S.user.id], extra: 0, start: firstIn ? firstIn.time : '06:00', end: lastOut ? lastOut.time : tnow(), breakMin: 30, qty: null, unit: '', notes: '', media: [] };
+  const v = prev || { activity: ACTIVITIES[0][0], crew: isMgr() ? [] : [S.user.id], extra: 0, start: firstIn ? firstIn.time : '06:00', end: lastOut ? lastOut.time : tnow(), breakMin: defBreak(), qty: null, unit: '', notes: '', media: [] };
   // Time between a clock-out and the next clock-in (a trip to the office, for example) is not work time.
   let away = 0; ps.forEach((p, i) => { if (p.type === 'in' && i && ps[i - 1].type === 'out') away += mins(p.time) - mins(ps[i - 1].time); });
-  if (!prev) v.breakMin = (mins(v.end) - mins(v.start) - away < 360 ? 0 : 30) + away;   // no default break on a short day
+  if (!prev) v.breakMin = (mins(v.end) - mins(v.start) - away < 360 ? 0 : defBreak()) + away;   // no default break on a short day
   const sel = (a, b) => a === b ? ' selected' : '';
   return `<form id="repForm" class="card"${prev ? ' data-edit="1"' : ''}><h2>${esc(t(prev ? 'editTitle' : 'report'))} · ${dshow(prev ? prev.date : todayStr())}</h2>
     ${prev ? `<p class="muted">${esc(t('editHelp'))}</p>` : ''}
@@ -456,7 +550,7 @@ function vAdmin() {
       <td>${h2(r.hours)}</td><td>${locPill(r.lin)}</td><td>${locPill(r.lout)}</td>
       <td>${r.source === 'self' ? esc(t('srcSelf')) : esc(t('srcLeader')) + ': ' + esc(r.by)}</td></tr>`));
   } else if (adminTab === 'sum') {
-    body = filters + tbl(['worker', 'days', 'hoursSelf', 'hoursLeader'], summaryRows().map(s => `<tr><td>${esc(s.name)}</td><td>${s.days}</td><td>${h2(s.self)}</td><td>${h2(s.leader)}</td></tr>`));
+    body = filters + tbl(['worker', 'days', 'hoursSelf', 'breakH', 'netHours', 'hoursLeader'], summaryRows().map(s => `<tr><td>${esc(s.name)}</td><td>${s.days}</td><td>${h2(s.self)}</td><td>${h2(s.brk)}</td><td>${h2(s.net)}</td><td>${h2(s.leader)}</td></tr>`));
   } else if (adminTab === 'rep') {
     body = filters + tbl(['date', 'reporter', 'activity', 'workers', 'start', 'end', 'hours', 'workerHours', 'qty', 'unit', 'location', 'notes', 'files'], reportRows(A, filt.from, filt.to, filt.user).map(r => `<tr>
       <td>${dshow(r.date)}</td><td>${esc(nameOf(r.userId, A.users))}</td><td>${esc(t('act_' + r.activity))}</td>
@@ -480,10 +574,9 @@ function vAdmin() {
 }
 function summaryRows() {
   const m = new Map();
-  for (const r of attendanceRows(A, filt.from, filt.to, filt.user)) {
-    if (!m.has(r.userId)) m.set(r.userId, { name: r.name, dates: new Set(), self: 0, leader: 0 });
-    const s = m.get(r.userId); s.dates.add(r.date); s[r.source] += r.hours || 0;
-  }
+  const get = r => { if (!m.has(r.userId)) m.set(r.userId, { name: r.name, dates: new Set(), self: 0, brk: 0, net: 0, leader: 0 }); return m.get(r.userId); };
+  for (const r of payRows(A, filt.from, filt.to, filt.user)) { const s = get(r); s.dates.add(r.date); s.self += r.hours || 0; s.brk += r.brk; s.net += r.net || 0; }
+  for (const r of attendanceRows(A, filt.from, filt.to, filt.user)) if (r.source === 'leader') { const s = get(r); s.dates.add(r.date); s.leader += r.hours || 0; }
   return [...m.values()].map(s => ({ ...s, days: s.dates.size })).sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -626,11 +719,9 @@ const actions = {
   },
   csv() {
     const stamp = `${filt.from}_${filt.to}`;
-    if (adminTab === 'att') {
-      downloadCsv(`attendance_${stamp}.csv`, ['date', 'worker', 'in', 'out', 'hours', 'locIn', 'locOut', 'source', 'reporter'].map(t),
-        attendanceRows(A, filt.from, filt.to, filt.user).map(r => [dshow(r.date), r.name, r.tin, r.tout, h2(r.hours), locText(r.lin), locText(r.lout), t(r.source === 'self' ? 'srcSelf' : 'srcLeader'), r.by]));
-    } else if (adminTab === 'sum') {
-      downloadCsv(`payroll_summary_${stamp}.csv`, ['worker', 'days', 'hoursSelf', 'hoursLeader'].map(t), summaryRows().map(s => [s.name, s.days, h2(s.self), h2(s.leader)]));
+    if (adminTab === 'att' || adminTab === 'sum') {
+      // one workbook: every clock line with the break, and a sheet of totals for each worker
+      const book = attendanceBook(); if (book) saveBlob(`attendance_${stamp}.xlsx`, book); else toast(t('noRows'));
     } else if (adminTab === 'rep') {
       downloadCsv(`work_reports_${stamp}.csv`, ['date', 'reporter', 'activity', 'crew', 'workers', 'start', 'end', 'breakMin', 'hours', 'workerHours', 'qty', 'unit', 'lat', 'lng', 'notes', 'files'].map(t),
         reportRows(A, filt.from, filt.to, filt.user).map(r => [dshow(r.date), nameOf(r.userId, A.users), t('act_' + r.activity), r.crew.map(id => nameOf(id, A.users)).join('; '), r.crew.length + r.extra, r.start, r.end, r.breakMin, h2(r.hours), h2(r.hours * (r.crew.length + r.extra)), r.qty ?? '', r.qty != null ? t('unit_' + r.unit) : '', r.loc.lat ?? '', r.loc.lng ?? '', r.notes, r.media.map(m => m.url).join(' ')]));
