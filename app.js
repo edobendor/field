@@ -330,21 +330,19 @@ function vHome() {
   const today = dstr(new Date()), last = lastPunch();
   const on = !!last && last.type === 'in' && last.date === today;
   const stale = !!last && last.type === 'in' && last.date !== today;
-  let hrs = attendanceRows(mineData(), today, today, S.user.id).filter(r => r.source === 'self').reduce((s, r) => s + (r.hours || 0), 0);
-  if (on) hrs += Math.max(0, mins(tnow()) - mins(last.time)) / 60;
+  // Workers see their clock times but no hour totals: the totals ignore the break and early clock-ins, and would be read as hours owed (Ido and Sana, 30.11.2026).
   const todays = S.punches.filter(p => p.userId === S.user.id && p.date === today).sort((a, b) => pkey(a).localeCompare(pkey(b)));
   const mrows = attendanceRows(mineData(), today.slice(0, 8) + '01', today, S.user.id).filter(r => r.source === 'self');
   const mdays = new Set(mrows.map(r => r.date)).size;
-  const mhrs = mrows.reduce((s, r) => s + (r.hours || 0), 0) + (on ? Math.max(0, mins(tnow()) - mins(last.time)) / 60 : 0);
   const hr = new Date().getHours(), greet = t(hr < 12 ? 'gMorning' : hr < 17 ? 'gNoon' : 'gEve');
   return `<div class="card"><div class="greet">${esc(greet)}, ${esc(S.user.name)}</div>
     <div class="state ${on ? 'on' : ''}">${on ? `${esc(t('workingSince'))} ${last.time}` : esc(t('notWorking'))}</div>
     ${stale ? `<p class="pill warn" style="white-space:normal">${esc(t('openFromBefore'))}</p>` : ''}
     <button class="punch ${on ? 'out' : ''}" data-act="punch" data-type="${on ? 'out' : 'in'}"${punching ? ' disabled' : ''}>${esc(t(on ? 'punchOut' : 'punchIn'))}</button>
     <div id="gpsmsg" class="muted" style="margin-top:8px;min-height:20px">${punching ? esc(t('locating')) : ''}</div></div>
-  <div class="card"><h2>${esc(t('today'))} · ${esc(t('hoursToday'))}: ${h2(hrs)}</h2>
+  <div class="card"><h2>${esc(t('today'))}</h2>
     ${todays.length ? `<ul class="list">${todays.map(p => `<li><span>${esc(t(p.type))} ${p.time}</span><span>${locPill(p)}</span></li>`).join('')}</ul>` : `<div class="muted">${esc(t('noPunches'))}</div>`}</div>
-  <button class="card monthcard" data-act="go" data-view="mine"><span>${esc(t('monthHours'))}<br><span class="muted">${mdays} ${esc(t('workDays'))}</span></span><b>${h2(mhrs)}</b></button>
+  <button class="card monthcard" data-act="go" data-view="mine"><span>${esc(t('myPunches'))}</span><b>${mdays} ${esc(t('workDays'))}</b></button>
   ${myOutbox().length ? `<button class="pill warn" style="white-space:normal;font-size:15px;display:block;width:100%;margin-bottom:14px;border:0;padding:10px" data-act="syncNow">⏳ ${myOutbox().length} · ${esc(t('notSentYet'))}</button>` : ''}
   ${homeReportBlock(on)}`;
 }
@@ -424,13 +422,10 @@ function vMine() {
   const d = new Date(), from = dstr(new Date(d.getFullYear(), d.getMonth(), 1)), to = dstr(d), data = mineData();
   const rows = attendanceRows(data, from, to, S.user.id);
   const self = rows.filter(r => r.source === 'self'), lead = rows.filter(r => r.source === 'leader');
-  const sum = a => a.reduce((s, r) => s + (r.hours || 0), 0);
   const reps = reportRows(data, from, to, S.user.id).reverse();
   const waiting = new Set(myOutbox().map(o => o.rec.reportId || o.id));
-  return `<div class="card"><h2>${esc(t('monthHours'))}</h2>
-    <ul class="list"><li><span>${esc(t('hoursSelf'))}</span><b>${h2(sum(self))}</b></li><li><span>${esc(t('hoursLeader'))}</span><b>${h2(sum(lead))}</b></li></ul></div>
-  <div class="card"><h2>${esc(t('myPunches'))}</h2>${self.length ? `<ul class="list">${self.slice().reverse().map(r => `<li><span>${dshow(r.date)} · ${r.tin || '--:--'} - ${r.tout || `<span class="pill bad">${esc(t('missingOut'))}</span>`}</span><span>${r.hours != null ? h2(r.hours) : ''} ${locPill(r.lin)}</span></li>`).join('')}</ul>` : `<div class="muted">${esc(t('noPunches'))}</div>`}</div>
-  <div class="card"><h2>${esc(t('myReports'))}</h2>${reps.length ? `<ul class="list">${reps.map(r => `<li><span>${dshow(r.date)} · ${esc(t('act_' + r.activity))}${waiting.has(r.id) ? ' ⏳' : ''}<br><span class="muted">${r.start}-${r.end} · ${r.crew.length + r.extra} ${esc(t('workers'))}${r.qty != null ? ` · ${r.qty} ${esc(t('unit_' + r.unit))}` : ''}</span></span><b>${h2(r.hours)}</b></li>`).join('')}</ul>` : `<div class="muted">${esc(t('noPunches'))}</div>`}</div>`;
+  return `<div class="card"><h2>${esc(t('myPunches'))}</h2>${self.length ? `<ul class="list">${self.slice().reverse().map(r => `<li><span>${dshow(r.date)} · ${r.tin || '--:--'} - ${r.tout || `<span class="pill bad">${esc(t('missingOut'))}</span>`}</span><span>${locPill(r.lin)}</span></li>`).join('')}</ul>` : `<div class="muted">${esc(t('noPunches'))}</div>`}</div>
+  <div class="card"><h2>${esc(t('myReports'))}</h2>${reps.length ? `<ul class="list">${reps.map(r => `<li><span>${dshow(r.date)} · ${esc(t('act_' + r.activity))}${waiting.has(r.id) ? ' ⏳' : ''}<br><span class="muted">${r.start}-${r.end} · ${r.crew.length + r.extra} ${esc(t('workers'))}${r.qty != null ? ` · ${r.qty} ${esc(t('unit_' + r.unit))}` : ''}</span></span></li>`).join('')}</ul>` : `<div class="muted">${esc(t('noPunches'))}</div>`}</div>`;
 }
 
 async function loadAdmin() {
