@@ -321,8 +321,8 @@ function xlsxBlob(sheets) {
     ...sheets.map((s, i) => [`xl/worksheets/sheet${i + 1}.xml`, sheetXml(s.rows, s)])
   ], 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
 }
-function attendanceBook() {
-  const rows = payRows(A, filt.from, filt.to, filt.user);
+function attendanceBook(data, from, to, user) {
+  const rows = payRows(data, from, to, user);
   if (!rows.length) return null;
   const rtl = lang !== 'th', r2 = n => Math.round(n * 100) / 100, last = rows.length + 2, hd = k => ({ v: t(k), s: XS.head });
   const day = d => new Date(d + 'T12:00:00').toLocaleDateString(lang === 'th' ? 'th-TH' : lang === 'ar' ? 'ar' : 'he-IL', { weekday: 'short' });
@@ -679,9 +679,8 @@ const actions = {
   dToday() { dDay = todayStr(); loadDash(); },
   dReload() { loadDash(!!D && !dErr); },
   dCsv() {
-    const st = dayStats(dDay);
-    downloadCsv(`day_${dDay}.csv`, ['date', 'worker', 'in', 'out', 'hours', 'status', 'dRep', 'location', 'source'].map(t),
-      st.people.map(p => [dshow(dDay), p.name, p.tin, p.tout, h2(p.hours), t(p.on ? 'dOn' : p.missing ? 'missingOut' : 'dDone'), p.hasReport ? '✓' : '', locText(p.loc), p.byLeader ? t('srcLeader') + ': ' + p.byLeader : t('srcSelf')]));
+    // the same workbook as the attendance tab, for the day on screen
+    const book = attendanceBook(D, dDay, dDay, ''); if (book) saveBlob(`attendance_${dDay}.xlsx`, book); else toast(t('noRows'));
   },
   reload() { loadAdmin(); },
   async punch(el) {
@@ -721,7 +720,7 @@ const actions = {
     const stamp = `${filt.from}_${filt.to}`;
     if (adminTab === 'att' || adminTab === 'sum') {
       // one workbook: every clock line with the break, and a sheet of totals for each worker
-      const book = attendanceBook(); if (book) saveBlob(`attendance_${stamp}.xlsx`, book); else toast(t('noRows'));
+      const book = attendanceBook(A, filt.from, filt.to, filt.user); if (book) saveBlob(`attendance_${stamp}.xlsx`, book); else toast(t('noRows'));
     } else if (adminTab === 'rep') {
       downloadCsv(`work_reports_${stamp}.csv`, ['date', 'reporter', 'activity', 'crew', 'workers', 'start', 'end', 'breakMin', 'hours', 'workerHours', 'qty', 'unit', 'lat', 'lng', 'notes', 'files'].map(t),
         reportRows(A, filt.from, filt.to, filt.user).map(r => [dshow(r.date), nameOf(r.userId, A.users), t('act_' + r.activity), r.crew.map(id => nameOf(id, A.users)).join('; '), r.crew.length + r.extra, r.start, r.end, r.breakMin, h2(r.hours), h2(r.hours * (r.crew.length + r.extra)), r.qty ?? '', r.qty != null ? t('unit_' + r.unit) : '', r.loc.lat ?? '', r.loc.lng ?? '', r.notes, r.media.map(m => m.url).join(' ')]));
